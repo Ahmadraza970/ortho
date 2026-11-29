@@ -2,7 +2,11 @@
 // Client (logged-in user JWT ke saath) -> ye function -> OpenRouter (FREE model)
 // API key sirf yahan, server-side secret me rehti hai. Client me kabhi nahi.
 // Secrets: OPENROUTER_API_KEY (required), OPENROUTER_MODEL (optional override)
-// verify_jwt: ON rakho (dashboard setting) — sirf logged-in user hi use kar sake.
+// AUTH (2026-11-29 security audit): the caller's JWT is verified in code
+// (below) — sirf logged-in user hi use kar sake. The dashboard verify_jwt
+// setting alone is NOT relied on. Plus a per-user rate limit, so one caller
+// cannot burn the owner's OpenRouter free-tier quota.
+import { createClient } from "npm:@supabase/supabase-js@2";
 
 const SYSTEM_PROMPT = `You are Ortho — an AI health companion. You think like an experienced doctor: first you listen, then you ask questions, then you explain.
 
@@ -317,9 +321,46 @@ async function askVisionModel(apiKey: string, model: string, dataUrl: string) {
   return String(text).trim();
 }
 
+// In-memory sliding-window rate limiter (per-instance, resets on cold
+// start — a speed-bump against quota burn, not a distributed quota).
+const rateBuckets = new Map<string, number[]>();
+function rateLimit(key: string, limit: number, windowMs = 60_000): { ok: boolean; retryAfterSeconds: number } {
+  const now = Date.now();
+  const stamps = (rateBuckets.get(key) ?? []).filter((t) => now - t < windowMs);
+  if (stamps.length >= limit) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((stamps[0] + windowMs - now) / 1000));
+    rateBuckets.set(key, stamps);
+    return { ok: false, retryAfterSeconds };
+  }
+  stamps.push(now);
+  rateBuckets.set(key, stamps);
+  return { ok: true, retryAfterSeconds: 0 };
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsFor(req) });
   if (req.method !== "POST") return json(req, { error: "method_not_allowed" }, 405);
+
+  // ===== AUTH (2026-11-29 audit fix) =====
+  // The app calls this function via supabase.functions.invoke, which always
+  // sends the logged-in user's JWT as the Authorization header. Verify it
+  // here against Supabase Auth: without a valid JWT, nobody may call this
+  // function — previously anyone with the public anon key could call it
+  // directly and burn the owner's OpenRouter quota. Applies to both the
+  // chat branch and the image branch below.
+  const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+  if (!token) return json(req, { error: "unauthorized" }, 401);
+  const supabaseUrl = Deno.env.get("SUPABASE_URL");
+  const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY");
+  if (!supabaseUrl || !supabaseAnonKey) return json(req, { error: "server_not_configured" }, 500);
+  const supabase = createClient(supabaseUrl, supabaseAnonKey);
+  const { data: authData, error: authError } = await supabase.auth.getUser(token);
+  if (authError || !authData?.user) return json(req, { error: "unauthorized" }, 401);
+  const userId = authData.user.id;
+
+  // ===== RATE LIMIT — 20 requests/min per logged-in user =====
+  const rl = rateLimit(`ortho-chat:${userId}`, 20);
+  if (!rl.ok) return json(req, { error: "rate_limited", retry_after_seconds: rl.retryAfterSeconds }, 429);
 
   const apiKey = Deno.env.get("OPENROUTER_API_KEY");
   if (!apiKey) return json(req, { error: "server_not_configured" }, 500);
