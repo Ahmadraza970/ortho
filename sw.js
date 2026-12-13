@@ -1,5 +1,5 @@
 // Ortho service worker — app shell cache + web push
-const CACHE = 'ortho-v21';
+const CACHE = 'ortho-v21.1';
 const SHELL = [
   '/', '/index.html', '/styles.css', '/app.js', '/config.js', '/guide-content.js',
   '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'
@@ -21,11 +21,16 @@ self.addEventListener('fetch', (e) => {
   // Supabase/API traffic: hamesha network, kabhi cache nahi
   if (url.origin !== self.location.origin) return;
   if (e.request.method !== 'GET') return;
+  // APK download: seedha network — 1 MB ki file Cache Storage me nahi rakhni
+  if (url.pathname.endsWith('.apk')) return;
   e.respondWith(
     fetch(e.request)
       .then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put(e.request, copy));
+        // Sirf 200 response cache karo — error page cache ho gaya to offline me wahi milega
+        if (res.status === 200) {
+          const copy = res.clone();
+          caches.open(CACHE).then((c) => c.put(e.request, copy));
+        }
         return res;
       })
       .catch(() => caches.match(e.request, { ignoreSearch: true }))
