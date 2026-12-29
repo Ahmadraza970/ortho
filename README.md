@@ -73,6 +73,6 @@ For the exact backend provisioning and deploy steps, see:
 
 <div align="center">
 
-**Made by Ahmad** · [ahmadrazaa.me](https://ahmadrazaa.me)
+Made by **Ahmad Raza** — Freelancer at [Creatyve Digital — Website & SEO](https://creatyve.tech) · [ahmadrazaa.me](https://ahmadrazaa.me)
 
 </div>
